@@ -33,6 +33,7 @@ from .const import (
     CONF_EXCLUDE_ENTITIES,
     CONF_EXCLUDE_ENTITY_PREFIXES,
     CONF_FILTER,
+    CONF_IMPORT_UPDATES,
     CONF_INCLUDE_DOMAINS,
     CONF_INCLUDE_ENTITIES,
     CONF_LOAD_COMPONENTS,
@@ -353,6 +354,12 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     ): selector.TextSelector(
                         selector.TextSelectorConfig(multiple=True)
                     ),
+                    vol.Optional(
+                        CONF_IMPORT_UPDATES,
+                        default=self.config_entry.options.get(
+                            CONF_IMPORT_UPDATES, False
+                        ),
+                    ): bool,
                 }
             ),
         )

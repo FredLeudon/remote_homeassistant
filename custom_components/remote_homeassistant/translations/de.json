@@ -49,7 +49,8 @@
           "include_entities": "Entitäten einbeziehen",
           "exclude_domains": "Domains ausschließen",
           "exclude_entities": "Entitäten ausschließen",
-          "exclude_entity_prefixes": "Entitäten ausschließen, die beginnen mit"
+          "exclude_entity_prefixes": "Entitäten ausschließen, die beginnen mit",
+          "import_updates": "Update-Entitäten importieren (als verfügbare Updates angezeigt)"
         }
       },
       "general_filters": {

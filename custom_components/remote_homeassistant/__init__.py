@@ -32,7 +32,7 @@ from homeassistant.const import (CONF_ABOVE, CONF_ACCESS_TOKEN, CONF_BELOW,
                                  CONF_PORT, CONF_UNIT_OF_MEASUREMENT,
                                  CONF_VERIFY_SSL, EVENT_CALL_SERVICE,
                                  EVENT_HOMEASSISTANT_STOP, EVENT_STATE_CHANGED,
-                                 SERVICE_RELOAD)
+                                 SERVICE_RELOAD, Platform)
 from homeassistant.core import (Context, EventOrigin, HomeAssistant, callback,
                                 split_entity_id)
 from homeassistant.helpers import device_registry as dr
@@ -47,7 +47,7 @@ from homeassistant.setup import async_setup_component
 from custom_components.remote_homeassistant.views import DiscoveryInfoView
 
 from .const import (CONF_EXCLUDE_DOMAINS, CONF_EXCLUDE_ENTITIES,
-                    CONF_EXCLUDE_ENTITY_PREFIXES,
+                    CONF_EXCLUDE_ENTITY_PREFIXES, CONF_IMPORT_UPDATES,
                     CONF_INCLUDE_DOMAINS, CONF_INCLUDE_ENTITIES,
                     CONF_LOAD_COMPONENTS, CONF_OPTIONS, CONF_REMOTE_CONNECTION,
                     CONF_SERVICE_PREFIX, CONF_SERVICES, CONF_UNSUB_LISTENER,
@@ -119,6 +119,7 @@ INSTANCES_SCHEMA = vol.Schema(
                 )
             ],
         ),
+        vol.Optional(CONF_IMPORT_UPDATES, default=False): cv.boolean,
         vol.Optional(CONF_SUBSCRIBE_EVENTS): cv.ensure_list,
         vol.Optional(CONF_ENTITY_PREFIX,
             default=DEFAULT_ENTITY_PREFIX): cv.string,
@@ -175,6 +176,7 @@ def async_yaml_to_config_entry(instance_conf):
 
     for option in [
         CONF_FILTER,
+        CONF_IMPORT_UPDATES,
         CONF_SUBSCRIBE_EVENTS,
         CONF_ENTITY_PREFIX,
         CONF_ENTITY_FRIENDLY_NAME_PREFIX,
@@ -337,6 +339,9 @@ class RemoteConnection:
             for prefix in config_entry.options.get(CONF_EXCLUDE_ENTITY_PREFIXES, [])
             if prefix.strip()
         )
+        # Remote update entities would show up as available updates on this
+        # instance, so they are only imported when explicitly asked for
+        self._import_updates = config_entry.options.get(CONF_IMPORT_UPDATES, False)
 
         self._filter = [
             {
@@ -707,6 +712,9 @@ class RemoteConnection:
             self._all_entity_names.add(entity_id)
 
             if entity_id in self._blacklist_e or domain in self._blacklist_d:
+                return
+
+            if domain == Platform.UPDATE and not self._import_updates:
                 return
 
             # Prefixes match either the full entity id ("sensor.remote_") or

@@ -134,6 +134,7 @@ remote_homeassistant:
       entity_prefixes:
       - instance01_
       - instance02_
+    import_updates: false
     filter:
     - entity_id: sensor.faulty_pc_energy
       above: 100
@@ -211,6 +212,11 @@ exclude:
     entity_prefixes:
       description: Entities whose entity id (e.g. "sensor.instance01_") or object id (e.g. "instance01_") starts with one of these prefixes are excluded. Use it to avoid loops when two instances import each other, by excluding the entity prefixes used on both sides.
       type: list
+import_updates:
+  description: Import the update entities (update domain) of the remote instance. They are not imported by default, because they would show up as available updates on this instance, although they concern the remote instance.
+  required: false
+  type: boolean
+  default: false
 filter:
   description: Filters out states above or below a certain threshold, e.g. outliers reported by faulty sensors
   required: false

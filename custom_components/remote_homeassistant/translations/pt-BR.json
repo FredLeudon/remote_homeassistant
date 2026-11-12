@@ -49,7 +49,8 @@
           "include_entities": "Incluir entidades",
           "exclude_domains": "Excluir domínios",
           "exclude_entities": "Excluir entidades",
-          "exclude_entity_prefixes": "Excluir entidades que começam com"
+          "exclude_entity_prefixes": "Excluir entidades que começam com",
+          "import_updates": "Importar entidades de atualização (exibidas como atualizações disponíveis)"
         }
       },
       "general_filters": {
