@@ -238,7 +238,7 @@ filter:
       required: false
       type: float
 subscribe_events:
-  description: Further list of events, which should be forwarded from the remote instance. If you override this, you probably will want to add state_changed!! When two instances subscribe to the same event from each other, an event sent back by the remote instance is recognized and ignored, so it does not loop.
+  description: Further list of events, which should be forwarded from the remote instance. If you override this, you probably will want to add state_changed!! When instances subscribe to the same event from each other, an event already seen on the local instance (same event type and context) is ignored, so it neither loops back nor gets fired twice when it arrives through several instances.
   required: false
   type: list
   default: 

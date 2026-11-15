@@ -813,15 +813,16 @@ class RemoteConnection:
                 state_changed(entity_id, state, attr)
             else:
                 event = message["event"]
-                # The remote got this event from elsewhere and we already had
-                # it: it is coming back to us, firing it again would loop.
+                # We already had this event: either the remote got it from us
+                # and sends it back (firing it again would loop), or, with
+                # three instances or more, it reached us through another
+                # instance first (firing it again would duplicate it).
                 if (
-                    event.get("origin") == EventOrigin.remote.value
-                    and (event["event_type"], event["context"].get("id"))
-                    in self._local_events
-                ):
+                    event["event_type"],
+                    event["context"].get("id"),
+                ) in self._local_events:
                     _LOGGER.debug(
-                        "ignoring event %s sent back by remote instance",
+                        "ignoring event %s already seen on this instance",
                         event["event_type"],
                     )
                     return
@@ -854,8 +855,9 @@ class RemoteConnection:
         def remember_local_event(event):
             """Remember subscribed events seen on this instance.
 
-            If the remote instance also subscribed to them, it sends them
-            back to us; they are recognized and ignored in fire_event.
+            If the remote instance sends one of them to us later (because it
+            also subscribed to them, or got them through another instance),
+            it is recognized and ignored in fire_event.
             """
             self._local_events.append((event.event_type, event.context.id))
 
