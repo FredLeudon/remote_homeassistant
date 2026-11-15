@@ -153,6 +153,13 @@ remote_homeassistant:
     - zwave
 ```
 
+The YAML is applied at startup and by the `remote_homeassistant.reload` service.
+An instance already configured is recognized by its host and port, so its changes
+apply right away, even if the remote instance is not reachable (for example when
+both instances restart at the same time). A new instance has to be reached once to
+be added: while it is down or starting, the import is retried until it answers
+(every 10 seconds at first, then up to every 5 minutes).
+
 ```
 host:
   host: Hostname or IP address of remote instance.

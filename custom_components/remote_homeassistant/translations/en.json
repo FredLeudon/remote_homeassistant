@@ -27,7 +27,9 @@
       "missing_endpoint": "You need to install Remote Home Assistant on this host and add remote_homeassistant: to its configuration."
     },
     "abort": {
-      "already_configured": "Already configured"
+      "already_configured": "Already configured",
+      "cannot_connect": "Failed to connect to server",
+      "import_failed": "Import from YAML failed, see the logs"
     }
   },
   "options": {

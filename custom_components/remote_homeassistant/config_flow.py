@@ -6,6 +6,7 @@ from typing import Any, Mapping
 
 from urllib.parse import urlparse
 
+import aiohttp
 import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
 from homeassistant import config_entries, core
@@ -232,6 +233,18 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Handle import from YAML."""
         try:
             info = await validate_input(self.hass, user_input)
+        except (
+            CannotConnect,
+            EndpointMissing,
+            ApiProblem,
+            aiohttp.ClientError,
+        ) as exc:
+            # The remote instance is down or still starting: the caller
+            # retries the import later.
+            return self.async_abort(
+                reason="cannot_connect",
+                description_placeholders={"error": repr(exc.__cause__ or exc)},
+            )
         except Exception:  # pylint: disable=broad-except
             _LOGGER.exception("import of %s failed", user_input[CONF_HOST])
             return self.async_abort(reason="import_failed")

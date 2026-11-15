@@ -150,6 +150,14 @@ HEARTBEAT_TIMEOUT = 5
 # Number of local events remembered to detect events sent back by the remote
 LOCAL_EVENTS_HISTORY = 1000
 
+# Delays (seconds) between tries to import a YAML instance not reachable yet
+YAML_IMPORT_RETRY_MIN = 10
+YAML_IMPORT_RETRY_MAX = 300
+
+# hass.data key of the YAML instances waiting for their remote to be imported,
+# by (host, port)
+DATA_YAML_IMPORTS = f"{DOMAIN}_yaml_imports"
+
 INTERNALLY_USED_EVENTS = [EVENT_STATE_CHANGED]
 
 
@@ -190,24 +198,100 @@ def async_yaml_to_config_entry(instance_conf):
     return conf, options
 
 
-async def _async_update_config_entry_if_from_yaml(hass, entries_by_id, conf):
-    """Update a config entry with the latest yaml."""
+@callback
+def _async_find_entry_for_yaml(hass, conf):
+    """Return the config entry of a YAML instance, matched on host and port."""
+    host = conf[CONF_HOST].lower()
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if (
+            str(entry.data.get(CONF_HOST, "")).lower() == host
+            and entry.data.get(CONF_PORT) == conf[CONF_PORT]
+        ):
+            return entry
+    return None
+
+
+async def _async_import_yaml_instance(hass, key):
+    """Create the config entry of a YAML instance, once the remote answers.
+
+    The remote instance has to be reached to get its uuid. If it is down or
+    still starting (e.g. restarted at the same time as this one), the import
+    is retried with an increasing delay until it answers. Each try uses the
+    latest YAML of the instance; None means it was removed from the YAML.
+    """
+    pending = hass.data[DATA_YAML_IMPORTS]
+    host, port = key
+    delay = YAML_IMPORT_RETRY_MIN
     try:
-        info = await async_get_discovery_info(
-            hass,
-            conf[CONF_HOST],
-            conf[CONF_PORT],
-            conf[CONF_SECURE],
-            conf[CONF_ACCESS_TOKEN],
-            conf[CONF_VERIFY_SSL],
-        )
-    except Exception:
-        _LOGGER.exception(f"reload of {conf[CONF_HOST]} failed")
-    else:
-        entry = entries_by_id.get(info["uuid"])
-        if entry:
+        while (conf := pending.get(key)) is not None:
+            result = await hass.config_entries.flow.async_init(
+                DOMAIN, context={"source": SOURCE_IMPORT}, data=conf
+            )
+            if result.get("reason") != "cannot_connect":
+                if pending.get(key) is not conf:
+                    # YAML reloaded during this try: import the new one
+                    continue
+                if delay != YAML_IMPORT_RETRY_MIN:
+                    _LOGGER.info("%s:%s answered, import from YAML done", host, port)
+                return
+
+            error = (result.get("description_placeholders") or {}).get("error")
+            if delay == YAML_IMPORT_RETRY_MIN:
+                _LOGGER.warning(
+                    "%s:%s is not reachable (%s), its import from YAML is "
+                    "retried until it answers",
+                    host,
+                    port,
+                    error,
+                )
+            else:
+                _LOGGER.debug(
+                    "%s:%s still not reachable (%s), next try in %s seconds",
+                    host,
+                    port,
+                    error,
+                    delay,
+                )
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, YAML_IMPORT_RETRY_MAX)
+    finally:
+        pending.pop(key, None)
+
+
+@callback
+def _async_apply_yaml_instances(hass, instances):
+    """Apply the YAML instances to their config entries.
+
+    An instance already known is matched on host and port, so its YAML changes
+    apply right away, before its connection starts, even if the remote instance
+    is not reachable yet. A new instance needs the remote uuid: it is imported
+    in the background, retrying until the remote instance answers.
+    """
+    pending = hass.data.setdefault(DATA_YAML_IMPORTS, {})
+    keys = set()
+
+    for conf in instances:
+        entry = _async_find_entry_for_yaml(hass, conf)
+        if entry is not None:
             data, options = async_yaml_to_config_entry(conf)
+            data = {**entry.data, **data}
+            data.pop(CONF_OPTIONS, None)
             hass.config_entries.async_update_entry(entry, data=data, options=options)
+            continue
+
+        key = (conf[CONF_HOST].lower(), conf[CONF_PORT])
+        keys.add(key)
+        already_importing = key in pending
+        pending[key] = conf
+        if not already_importing:
+            hass.async_create_background_task(
+                _async_import_yaml_instance(hass, key),
+                f"{DOMAIN} import of {key[0]}:{key[1]}",
+            )
+
+    # Instances removed from the YAML while waiting for their remote
+    for key in pending.keys() - keys:
+        pending[key] = None
 
 
 async def setup_remote_instance(hass: HomeAssistant.core.HomeAssistant):
@@ -225,16 +309,7 @@ async def async_setup(hass: HomeAssistant.core.HomeAssistant, config: ConfigType
         if not config or DOMAIN not in config:
             return
 
-        current_entries = hass.config_entries.async_entries(DOMAIN)
-        entries_by_id = {entry.unique_id: entry for entry in current_entries}
-
-        instances = config[DOMAIN][CONF_INSTANCES]
-        update_tasks = [
-            _async_update_config_entry_if_from_yaml(hass, entries_by_id, instance)
-            for instance in instances
-        ]
-
-        await asyncio.gather(*update_tasks)
+        _async_apply_yaml_instances(hass, config[DOMAIN][CONF_INSTANCES])
 
     hass.async_create_task(setup_remote_instance(hass))
 
@@ -244,13 +319,9 @@ async def async_setup(hass: HomeAssistant.core.HomeAssistant, config: ConfigType
         _handle_reload,
     )
 
-    instances = config.get(DOMAIN, {}).get(CONF_INSTANCES, [])
-    for instance in instances:
-        hass.async_create_task(
-            hass.config_entries.flow.async_init(
-                DOMAIN, context={"source": SOURCE_IMPORT}, data=instance
-            )
-        )
+    # Config entries are set up after this function returns: known instances
+    # get their YAML options before connecting.
+    _async_apply_yaml_instances(hass, config.get(DOMAIN, {}).get(CONF_INSTANCES, []))
 
     return True
 
