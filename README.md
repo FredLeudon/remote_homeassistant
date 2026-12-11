@@ -284,6 +284,10 @@ remote_homeassistant:
 
 to enable all `zwave` services. This can also be configured via options under Configuration->Integrations.
 
+### Display precision of sensors
+
+Only states are relayed, and a remote sensor's state can be a raw value such as `16.3999996185303`: the remote instance shows it rounded because of its entity registry (precision suggested by its integration, ESPHome for instance, or chosen by a user). The integration asks the remote instance for these precisions (`config/entity_registry/list_for_display`, Home Assistant 2023.3 or later) when it connects and again when the remote registry changes, and writes them as the *suggested* display precision of the local sensors. A precision chosen on the main instance, in the entity settings, still wins. With an older remote instance nothing changes.
+
 ### Proxy Services
 
 Some components do not use entities to handle service calls, but handle the

@@ -164,6 +164,10 @@ DATA_YAML_IMPORTS = f"{DOMAIN}_yaml_imports"
 
 INTERNALLY_USED_EVENTS = [EVENT_STATE_CHANGED]
 
+# Relayed sensors get the display precision of the remote ones, in this registry option.
+SUGGESTED_DISPLAY_PRECISION = "suggested_display_precision"
+PRECISION_REFRESH_DELAY = 5  # seconds after a registry change on the remote
+
 _IP_CANDIDATE = re.compile(r"(?<![^\W_])[0-9A-Fa-f:.]{3,}(?![^\W_])")  # not inside a word ("routines::certificate"), but after "_": host_10.0.0.1
 _URL_HOST = re.compile(r"(?<=://)[\w.-]+")  # aiohttp follows redirects: the URL in an error can be another name
 _IP_IN_ID = re.compile(r"(?<![A-Za-z0-9])\d{1,3}(?:_\d{1,3}){3}(?![A-Za-z0-9])")  # binary_sensor.192_168_1_10
@@ -509,6 +513,10 @@ class RemoteConnection:
         self.proxy_services = ProxyServices(hass, config_entry, self)
         self.cameras = {}  # remote entity_id -> RemoteCamera
         self.add_cameras = None  # set by the camera platform; None: cameras stay plain states
+        # Decimals the remote shows its sensors with, remote entity_id -> digits.
+        # None until the remote answered: kept across drops, so a reconnection does not clear them.
+        self._precisions = None
+        self._precision_refresh = None  # pending refresh after a registry change on the remote
 
         # Logs name the remote by this, not by its title (its location name) or address.
         self.log_name = f"remote {config_entry.entry_id[-6:]}"
@@ -632,6 +640,76 @@ class RemoteConnection:
             "%s: camera shown as %s, because %s belongs to another entity",
             self.log_name, self._describe(registered_id), self._describe(entity_id),
         )
+
+    @callback
+    def _apply_display_precision(self, remote_entity_id, entry=None):
+        """Show a relayed sensor with the decimals the remote shows it with.
+
+        Written as the suggested precision of the local entity: a precision chosen
+        here in the entity settings still wins.
+        """
+        if self._precisions is None:
+            return  # not known yet: keep what the last connection wrote
+        registry = er.async_get(self._hass)
+        if entry is None:
+            local_id = self._prefixed_entity_id(remote_entity_id)
+            registry_id = registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{self._entry.unique_id[:16]}_{local_id}"
+            )
+            if registry_id is None:
+                return
+            entry = registry.async_get(registry_id)
+        options = dict(entry.options.get("sensor") or {})
+        precision = self._precisions.get(remote_entity_id)
+        if options.get(SUGGESTED_DISPLAY_PRECISION) == precision:
+            return
+        if precision is None:
+            del options[SUGGESTED_DISPLAY_PRECISION]
+        else:
+            options[SUGGESTED_DISPLAY_PRECISION] = precision
+        registry.async_update_entity_options(entry.entity_id, "sensor", options or None)
+
+    @callback
+    def _apply_all_precisions(self):
+        for remote_entity_id in self._all_entity_names:
+            if remote_entity_id.startswith("sensor.") and self._prefixed_entity_id(remote_entity_id) in self._entities:
+                self._apply_display_precision(remote_entity_id)
+
+    async def _async_fetch_precisions(self, filtered=True):
+        """Ask the remote how many decimals its sensors show, and show ours the same way."""
+
+        async def got_display(message):
+            if not message.get("success"):
+                if filtered:  # older remotes do not filter this list
+                    await self._async_fetch_precisions(filtered=False)
+                return  # before 2023.3 there is no such list: precisions stay as they are
+            entities = (message.get("result") or {}).get("entities")
+            if not isinstance(entities, list):
+                return
+            self._precisions = {
+                item["ei"]: item["dp"]
+                for item in entities
+                if isinstance(item, dict)
+                and str(item.get("ei", "")).startswith("sensor.")
+                and isinstance(item.get("dp"), int)
+            }
+            self._apply_all_precisions()
+
+        extra = {"include_domains": ["sensor"]} if filtered else {}
+        await self.call(got_display, "config/entity_registry/list_for_display", **extra)
+
+    @callback
+    def _schedule_precision_refresh(self):
+        """Fetch the precisions again shortly: registry changes come in bursts (start-up, new device)."""
+        if self._precision_refresh is None:
+            self._precision_refresh = self._entry.async_create_background_task(
+                self._hass, self._async_refresh_precisions_later(), f"{DOMAIN} precisions"
+            )
+
+    async def _async_refresh_precisions_later(self):
+        await asyncio.sleep(PRECISION_REFRESH_DELAY)
+        self._precision_refresh = None  # a change during the fetch schedules another one
+        await self._async_fetch_precisions()
 
     def set_connection_state(self, state):
         """Change current connection state."""
@@ -827,6 +905,9 @@ class RemoteConnection:
                 await self._heartbeat_task
             except asyncio.CancelledError:
                 pass
+        if self._precision_refresh is not None:  # the next connection fetches them anyway
+            self._precision_refresh.cancel()
+            self._precision_refresh = None
         if self._remove_listener is not None:
             self._remove_listener()
         for remove_listener in self._remove_event_listeners:
@@ -1070,13 +1151,15 @@ class RemoteConnection:
             # A camera entity writes its own name, after customize: writing the remote's here too would make
             # the two alternate at every state change.
             if remote_entity_id not in self.cameras:
-                er.async_get(self._hass).async_get_or_create(
+                registry_entry = er.async_get(self._hass).async_get_or_create(
                     domain=domain,
                     platform='remote_homeassistant',
                     unique_id=attr['unique_id'],
                     suggested_object_id=object_id,
                     original_name=orig_name,
                 )
+                if domain == "sensor":
+                    self._apply_display_precision(remote_entity_id, registry_entry)
 
             # Group members refer to remote IDs; local customizations already use local IDs.
             # Keep unexpected member values as-is: raising here would drop the link.
@@ -1171,6 +1254,24 @@ class RemoteConnection:
 
                 state_changed(entity_id, state, attributes)
 
+        def registry_updated(message):
+            """A remote sensor was added or its settings changed: its display precision may have too."""
+            if message["type"] != "event":
+                return
+            data = message["event"].get("data") or {}
+            entity_id = str(data.get("entity_id") or "")
+            action = data.get("action")
+            if not entity_id.startswith("sensor.") or action not in ("create", "update"):
+                return
+            if action == "update" and "options" not in (data.get("changes") or {"options": None}):
+                return
+            object_id = entity_id.split(".", 1)[1]
+            if self._blacklist_p and (
+                entity_id.startswith(self._blacklist_p) or object_id.startswith(self._blacklist_p)
+            ):
+                return  # never relayed here; in a mesh, also the precision written on its copies of ours
+            self._schedule_precision_refresh()
+
         @callback
         def remember_local_event(event):
             """Remember subscribed events seen on this instance.
@@ -1194,7 +1295,9 @@ class RemoteConnection:
 
         for event in self._subscribe_events:
             await self.call(fire_event, "subscribe_events", event_type=event)
+        await self.call(registry_updated, "subscribe_events", event_type=er.EVENT_ENTITY_REGISTRY_UPDATED)
 
         await self.call(got_states, "get_states")
+        await self._async_fetch_precisions()
 
         await self.proxy_services.load()
