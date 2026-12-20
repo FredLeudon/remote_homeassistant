@@ -34,7 +34,7 @@ class FakeRemote:
     Only commands every Home Assistant version since 0.111 answers are used,
     so a test passing here also holds against an old remote instance, except
     config/entity_registry/list_for_display (display precisions), which the
-    integration does without on older remotes: `display_list` plays them.
+    integration does without on older remotes: `has_display_list` plays them.
     """
 
     def __init__(self) -> None:
@@ -57,8 +57,7 @@ class FakeRemote:
         self.answer_calls = True  # False: a call_service is received and never answered
         self._subscriptions: dict[web.WebSocketResponse, dict[str, int]] = {}
         self.precisions: dict[str, int] = {}  # display precision of remote sensors
-        # "filtered": current; "unfiltered": rejects include_domains (older); "missing": before 2023.3
-        self.display_list = "filtered"
+        self.has_display_list = True  # False: Home Assistant before 2023.3
         self.display_requests: list[dict] = []
         app = web.Application()
         app.router.add_get("/api/remote_homeassistant/discovery", self._discovery)
@@ -128,9 +127,9 @@ class FakeRemote:
             result = self.services
         elif kind == "config/entity_registry/list_for_display":
             self.display_requests.append(msg)
-            filtered = "include_domains" in msg
-            if self.display_list == "missing" or (filtered and self.display_list == "unfiltered"):
-                code = "unknown_command" if self.display_list == "missing" else "invalid_format"
+            # Home Assistant refuses any option it does not know, and logs an error each time
+            if not self.has_display_list or msg.keys() - {"id", "type"}:
+                code = "invalid_format" if self.has_display_list else "unknown_command"
                 await ws.send_json(
                     {"id": msg_id, "type": "result", "success": False, "error": {"code": code, "message": code}}
                 )
@@ -140,7 +139,6 @@ class FakeRemote:
                 "entities": [
                     {"ei": e, "pl": "esphome", **({"dp": self.precisions[e]} if e in self.precisions else {})}
                     for e in self.states
-                    if not filtered or e.startswith(tuple(f"{d}." for d in msg["include_domains"]))
                 ],
             }
         elif kind == "ping":

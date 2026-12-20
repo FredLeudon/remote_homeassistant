@@ -675,13 +675,11 @@ class RemoteConnection:
             if remote_entity_id.startswith("sensor.") and self._prefixed_entity_id(remote_entity_id) in self._entities:
                 self._apply_display_precision(remote_entity_id)
 
-    async def _async_fetch_precisions(self, filtered=True):
+    async def _async_fetch_precisions(self):
         """Ask the remote how many decimals its sensors show, and show ours the same way."""
 
         async def got_display(message):
             if not message.get("success"):
-                if filtered:  # older remotes do not filter this list
-                    await self._async_fetch_precisions(filtered=False)
                 return  # before 2023.3 there is no such list: precisions stay as they are
             entities = (message.get("result") or {}).get("entities")
             if not isinstance(entities, list):
@@ -695,8 +693,8 @@ class RemoteConnection:
             }
             self._apply_all_precisions()
 
-        extra = {"include_domains": ["sensor"]} if filtered else {}
-        await self.call(got_display, "config/entity_registry/list_for_display", **extra)
+        # no filter: a remote that does not know it logs an error on each request
+        await self.call(got_display, "config/entity_registry/list_for_display")
 
     @callback
     def _schedule_precision_refresh(self):

@@ -54,8 +54,8 @@ async def test_relayed_sensors_get_the_precision_of_the_remote(hass, remote, con
     assert _shown_precision(hass, "sensor.garage_temp") == 1
     assert _suggested(hass, "sensor.garage_counter") is None  # the remote shows it as it is
     assert _shown_precision(hass, "sensor.garage_counter") is None
-    # only sensors are asked for, when the remote can filter the list
-    assert remote.display_requests[0]["include_domains"] == ["sensor"]
+    # asked for once, with nothing the remote would refuse and log as an error
+    assert [request.keys() for request in remote.display_requests] == [{"id", "type"}]
 
 
 async def test_a_precision_chosen_here_wins(hass, remote, config_entry):
@@ -133,20 +133,17 @@ async def test_registry_changes_in_a_burst_make_one_request(hass, remote, config
     assert len(remote.display_requests) == 2
 
 
-async def test_older_remotes(hass, remote, config_entry):
-    """Without the filter the whole list is asked for; without the list nothing changes."""
+async def test_known_precisions_stay_when_the_remote_cannot_list_them(hass, remote, config_entry):
+    """A remote that has no such list, or a drop before it answers."""
     remote.states["sensor.temp"] = {"state": "16.3999996185303", "attributes": {}}
     remote.precisions["sensor.temp"] = 1
-    remote.display_list = "unfiltered"
     await setup_entry(hass, config_entry)
     await wait_for(lambda: _suggested(hass, "sensor.garage_temp") == 1)
-    assert "include_domains" not in remote.display_requests[-1]
 
-    # a remote that has no such list (or a drop before it answers): what is known stays
-    remote.display_list = "missing"
+    remote.has_display_list = False
     connections = remote.connection_count
     await remote.drop()
-    await wait_for(lambda: remote.connection_count > connections and len(remote.display_requests) >= 4)
+    await wait_for(lambda: remote.connection_count > connections and len(remote.display_requests) == 2)
     await remote.set_state("sensor.temp", "16.5")
     await wait_for(lambda: state_of(hass, "sensor.garage_temp") == "16.5")
     assert _suggested(hass, "sensor.garage_temp") == 1
@@ -154,8 +151,8 @@ async def test_older_remotes(hass, remote, config_entry):
 
 async def test_a_remote_without_the_list_still_relays(hass, remote, config_entry):
     remote.states["sensor.temp"] = {"state": "16.3999996185303", "attributes": {}}
-    remote.display_list = "missing"
+    remote.has_display_list = False
     await setup_entry(hass, config_entry)
-    await wait_for(lambda: len(remote.display_requests) == 2)  # filtered, then whole
+    await wait_for(lambda: len(remote.display_requests) == 1)
     await wait_for(lambda: state_of(hass, "sensor.garage_temp") == "16.3999996185303")
     assert _sensor_options(hass, "sensor.garage_temp") == {}
